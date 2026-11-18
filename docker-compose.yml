@@ -1,5 +1,5 @@
 services:
-  # 管理接口：FastAPI，/docs 上传 PEM，查看现役指纹
+  # 管理接口：FastAPI，/docs 上传 PEM、按序列号吊销客户端证书
   mgmt:
     build: .
     image: cert-rotate-demo:latest
@@ -8,6 +8,9 @@ services:
       - "8000:8000"
     volumes:
       - cert-data:/data/certs
+    environment:
+      # 仅用于状态展示；真正的强制在 tls 服务上
+      MTLS_ENABLED: "${MTLS_ENABLED:-0}"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 5s
@@ -25,15 +28,20 @@ services:
       - cert-data:/data/certs
     environment:
       CERT_POLL_INTERVAL: "0.5"
+      # MTLS_ENABLED=1 docker compose up --build  启用双向 TLS
+      MTLS_ENABLED: "${MTLS_ENABLED:-0}"
+      # 如需使用自己的 CA 校验客户端，挂载后指定：
+      # MTLS_CA_FILE: "/data/certs/my-ca.pem"
     depends_on:
       mgmt:
         condition: service_healthy
     healthcheck:
+      # mTLS 启用时健康检查也需携带演示客户端证书（ops-admin 被吊销则探针失败，符合预期）
       test:
         - "CMD"
         - "python"
         - "-c"
-        - "import ssl,urllib.request;ctx=ssl._create_unverified_context();urllib.request.urlopen('https://localhost:8443/health',context=ctx)"
+        - "import os,ssl,urllib.request;ctx=ssl._create_unverified_context();on=os.environ.get('MTLS_ENABLED','0').lower()in('1','true','yes','on');on and ctx.load_cert_chain('/data/certs/mtls-demo/clients/ops-admin.pem','/data/certs/mtls-demo/clients/ops-admin.key');urllib.request.urlopen('https://localhost:8443/health',context=ctx)"
       interval: 5s
       timeout: 3s
       retries: 10

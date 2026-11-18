@@ -1,4 +1,4 @@
-"""测试辅助：multipart 上传、TLS 握手指纹采集。"""
+"""测试辅助：multipart 上传、TLS 握手指纹采集、mTLS 客户端上下文。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import socket
 import ssl
+import urllib.parse
 import uuid
 from typing import Optional
 
@@ -84,6 +85,59 @@ def tls_handshake_fingerprint(port: int, server_hostname: str = "api.local") -> 
         with ctx.wrap_socket(raw, server_hostname=server_hostname) as ssock:
             der = ssock.getpeercert(binary_form=True)
     return hashlib.sha256(der).hexdigest()
+
+
+# --------------------------------------------------------------------------- #
+# mTLS 辅助
+# --------------------------------------------------------------------------- #
+
+def make_client_ctx(cert_file: str | None = None, key_file: str | None = None) -> ssl.SSLContext:
+    """构造客户端 SSLContext：不校验服务端证书（演示自签），可挂客户端证书。"""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    if cert_file:
+        ctx.load_cert_chain(certfile=cert_file, keyfile=key_file)
+    return ctx
+
+
+def https_get(port: int, path: str, ctx: ssl.SSLContext) -> tuple[int, bytes]:
+    """用指定 SSLContext 发一次性 HTTPS GET（每次新连接）。"""
+    conn = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=10)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        body = resp.read()
+        return resp.status, body
+    finally:
+        conn.close()
+
+
+def tls_handshake_fingerprint_with_ctx(port: int, ctx: ssl.SSLContext,
+                                       server_hostname: str = "api.local") -> str:
+    """mTLS 下的握手指纹采集（客户端证书已在 ctx 里）。"""
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as raw:
+        with ctx.wrap_socket(raw, server_hostname=server_hostname) as ssock:
+            der = ssock.getpeercert(binary_form=True)
+    return hashlib.sha256(der).hexdigest()
+
+
+def post_revoke(port: int, serial: str, reason: str = "") -> tuple[int, dict]:
+    """调用管理面吊销接口（application/x-www-form-urlencoded）。"""
+    import json
+
+    body = urllib.parse.urlencode({"serial": serial, "reason": reason}).encode()
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request(
+        "POST",
+        "/certificates/revoke",
+        body=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    resp = conn.getresponse()
+    payload = json.loads(resp.read().decode())
+    conn.close()
+    return resp.status, payload
 
 
 def slow_request_on_dedicated_connection(port: int, seconds: float) -> tuple[str, int, bytes]:
